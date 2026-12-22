@@ -58,6 +58,33 @@ if [ ! -f "$PTY_DIR/build/Release/pty.node" ]; then
     (cd "$PTY_DIR" && clean node-gyp rebuild) || fail "node-pty build failed"
 fi
 
+FLOCK_DIR="$DSH_DIR/node_modules/@deepseek-ai/node-addon-system"
+FLOCK_SHIM="$DSH_DIR/node_modules/@deepseek-ai/node-addon-system-android-arm64"
+FLOCK_OUT="$FLOCK_SHIM/bin/system.node"
+if [ -f "$FLOCK_DIR/src/flock.c" ] && { [ ! -f "$FLOCK_OUT" ] || [ "$FLOCK_DIR/src/flock.c" -nt "$FLOCK_OUT" ]; }; then
+    mkdir -p "$FLOCK_SHIM/bin"
+    printf '{"name":"@deepseek-ai/node-addon-system-android-arm64","version":"0.0.0"}\n' > "$FLOCK_SHIM/package.json"
+    clang -shared -fPIC -O2 -I"$PREFIX/include/node" "$FLOCK_DIR/src/flock.c" -o "$FLOCK_OUT" || fail "flock build failed"
+fi
+
+NARB_DIR="$DSH_DIR/node_modules/node-addon-require-builtin"
+NARB_OUT="$NARB_DIR/build/napi/napi-v9-android-arm64/require_builtin.node"
+if [ ! -f "$NARB_OUT" ]; then
+    tmp_narb="$(mktemp -d)"
+    git clone --depth 1 https://github.com/deepseek-ai/dsh-node-addon-require-builtin.git "$tmp_narb/repo" >/dev/null 2>&1 \
+        || { rm -rf "$tmp_narb"; fail "require-builtin clone failed"; }
+    npm pack node-addon-api@8.9.0 --pack-destination "$tmp_narb" --silent >/dev/null \
+        || { rm -rf "$tmp_narb"; fail "node-addon-api fetch failed"; }
+    mkdir -p "$tmp_narb/napi" "$(dirname "$NARB_OUT")"
+    tar -xzf "$tmp_narb"/node-addon-api-*.tgz -C "$tmp_narb/napi" --strip-components=1
+    mapfile -t narb_src < <(find "$tmp_narb/repo/packages/native/src" -name '*.cc' ! -name 'runtime_compat_nodeabi.cc')
+    clean clang++ -std=c++17 -shared -fPIC -O2 -DNDEBUG \
+        -DNAPI_VERSION=9 -DNARB_BACKEND=1 -DNARB_PRODUCT=1 -DNAPI_DISABLE_CPP_EXCEPTIONS \
+        -fno-exceptions -fvisibility=hidden -I"$PREFIX/include/node" -I"$tmp_narb/napi" \
+        "${narb_src[@]}" -o "$NARB_OUT" || { rm -rf "$tmp_narb"; fail "require-builtin build failed"; }
+    rm -rf "$tmp_narb"
+fi
+
 SUB_DIR="$DSH_DIR/node_modules/@deepseek-ai/dsh-subprocess-local"
 if [ -f "$SUB_DIR/scripts/ensure-spawn-helper.mjs" ]; then
     (cd "$SUB_DIR" && node scripts/ensure-spawn-helper.mjs) || echo "  [WARN] spawn-helper restore failed"
@@ -87,13 +114,12 @@ if [ -f "$BIN_JS" ]; then
                 && chmod 755 "$tmp" && mv "$tmp" "$BIN_JS"
             ;;
     esac
+    if ! grep -q "__dshModule.enableCompileCache" "$BIN_JS"; then
+        tmp="$BIN_JS.tmp.$$"
+        { head -n 1 "$BIN_JS"; printf '%s\n' 'import * as __dshModule from "node:module";' '__dshModule.enableCompileCache?.();'; tail -n +2 "$BIN_JS"; } > "$tmp" \
+            && chmod 755 "$tmp" && mv "$tmp" "$BIN_JS"
+    fi
 fi
 
-ALIAS="alias dsh='node --expose-internals \$(npm root -g)/@deepseek-ai/dsh/lib/bin.js'"
-RC="$HOME/.bashrc"
-if [ -n "${SHELL:-}" ] && [ "${SHELL##*/}" = "zsh" ] && [ -f "$HOME/.zshrc" ]; then RC="$HOME/.zshrc"; fi
-touch "$RC"
-grep -q "alias dsh=" "$RC" 2>/dev/null || echo "$ALIAS" >> "$RC"
-
-(cd "$DSH_DIR" && node -e "require('node-pty'); require('koffi')") || fail "native modules failed to load"
+(cd "$DSH_DIR" && node -e "require('node-pty'); require('koffi'); require('node-addon-require-builtin').requireBuiltin('internal/modules/esm/loader')") || fail "native modules failed to load"
 echo "Done. Run:  dsh web"

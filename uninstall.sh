@@ -1,4 +1,4 @@
-# Usage: bash 1/uninstall.sh [--purge]   (--purge also removes ~/.dsh)
+# Usage: bash uninstall.sh [--purge]   (--purge also removes ~/.dsh)
 set -euo pipefail
 
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"

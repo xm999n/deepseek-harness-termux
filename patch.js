@@ -210,16 +210,36 @@ const RULES = [
     },
   },
   {
-    name: "require-builtin js fallback",
-    pkg: "node-addon-require-builtin",
+    name: "system flock android",
+    pkg: "node-addon-system",
+    ext: /^flock\.js$/,
+    fn(s) {
+      if (/platform !== ['"]android['"]/.test(s)) return null;
+      const out = s.replace(
+        /if \(platform !== (["'])linux\1 && platform !== \1darwin\1\)/,
+        (m, q) => `if (platform !== ${q}linux${q} && platform !== ${q}darwin${q} && platform !== ${q}android${q})`,
+      );
+      return out !== s ? out : undefined;
+    },
+  },
+  {
+    name: "cache installation scope scan",
+    pkg: "dsh-app-boot",
     ext: /^index\.js$/,
     fn(s) {
-      if (s.includes("__dsh_pure_js")) return null;
-      if (!s.includes("createEntryApi")) return;
-      const out = s.replace(
-        /const \{ createEntryApi \} = require\((["'])node-addon-native-custom-loader\1\);\nconst api = createEntryApi\([^\n]*\);/,
-        `/* __dsh_pure_js */\nconst api = {\n    requireBuiltin: (moduleId) => require(moduleId),\n    isAllowedInternalId: () => true,\n    getBindingInfo: () => ({ backend: "expose-internals" }),\n};`,
-      );
+      if (s.includes("__dshInstallScopeCache")) return null;
+      const marker = "function collectInstallationScopePackages(installAnchor, skippedBundles) {";
+      if (!s.includes(marker)) return;
+      const wrapper = `function collectInstallationScopePackages(installAnchor, skippedBundles) {
+\tconst key = installAnchor + "\\0" + [...skippedBundles].sort().join("\\0");
+\tconst cache = globalThis.__dshInstallScopeCache ??= new Map();
+\tif (cache.has(key)) return cache.get(key);
+\tconst value = collectInstallationScopePackagesUncached(installAnchor, skippedBundles);
+\tcache.set(key, value);
+\treturn value;
+}
+function collectInstallationScopePackagesUncached(installAnchor, skippedBundles) {`;
+      const out = s.replace(marker, wrapper);
       return out !== s ? out : undefined;
     },
   },
